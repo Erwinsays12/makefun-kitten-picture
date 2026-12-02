@@ -10,9 +10,10 @@
 //
 // What the program does at grade time is deliberately small and fully
 // deterministic: it reads the shipped picture, checks that it really is
-// one whole PNG or JPEG inside the competition's size cap, and writes
-// those exact bytes to the output directory as entry.png. Every run
-// therefore produces byte-identical output.
+// one whole PNG or JPEG inside the competition's size cap and inside
+// its 1024 by 1024 pixel cap, and writes those exact bytes to the
+// output directory as entry.png. Every run therefore produces
+// byte-identical output.
 //
 // The shipped file is a JPEG payload kept under the name entry.png; the
 // gate tells PNG and JPEG apart from their first bytes, so the name is
@@ -45,6 +46,41 @@ function looksLikeJpeg(data: Buffer): boolean {
   );
 }
 
+// The gate also caps the picture at 1024 by 1024 pixels, so read the
+// dimensions out of the file itself: the PNG header (IHDR) or the
+// JPEG start-of-frame marker, whichever the file turns out to be.
+function pngDimensions(data: Buffer): { width: number; height: number } {
+  return {
+    width: data.readUInt32BE(16),
+    height: data.readUInt32BE(20),
+  };
+}
+
+function jpegDimensions(data: Buffer): { width: number; height: number } {
+  let offset = 2;
+  while (offset + 9 < data.length) {
+    if (data[offset] !== 0xff) {
+      throw new Error('entry.png has a broken JPEG marker stream');
+    }
+    const marker = data[offset + 1];
+    const length = data.readUInt16BE(offset + 2);
+    const isFrame =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+    if (isFrame) {
+      return {
+        height: data.readUInt16BE(offset + 5),
+        width: data.readUInt16BE(offset + 7),
+      };
+    }
+    offset += 2 + length;
+  }
+  throw new Error('entry.png has no JPEG start-of-frame marker');
+}
+
 const picture = readFileSync(PICTURE);
 
 if (!looksLikePng(picture) && !looksLikeJpeg(picture)) {
@@ -53,6 +89,15 @@ if (!looksLikePng(picture) && !looksLikeJpeg(picture)) {
 if (picture.length > MAX_BYTES) {
   throw new Error(
     `entry.png is ${picture.length} bytes, above the ${MAX_BYTES} byte cap`,
+  );
+}
+
+const dimensions = looksLikePng(picture)
+  ? pngDimensions(picture)
+  : jpegDimensions(picture);
+if (dimensions.width > 1024 || dimensions.height > 1024) {
+  throw new Error(
+    `entry.png is ${dimensions.width}x${dimensions.height}, above the 1024x1024 cap`,
   );
 }
 
